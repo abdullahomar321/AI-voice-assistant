@@ -1,0 +1,98 @@
+{
+  "open_app": [
+    "open chrome",
+    "launch spotify",
+    "can you open discord",
+    "start up notepad",
+    "please open onenote",
+    "could you launch chrome for me",
+    "fire up spotify",
+    "open the calculator",
+    "pull up my browser",
+    "get discord running",
+    "start visual studio code",
+    "open up steam"
+  ],
+  "close_app": [
+    "close chrome",
+    "quit spotify",
+    "shut discord",
+    "close this window",
+    "exit notepad",
+    "can you close spotify"
+  ],
+  "shutdown": [
+    "shutdown the computer",
+    "turn off my pc",
+    "power down the machine",
+    "shut down now",
+    "please turn off the computer",
+    "shutdown my laptop"
+  ],
+  "restart": [
+    "restart the computer",
+    "reboot my pc",
+    "restart my laptop",
+    "please reboot the machine"
+  ],
+  "add_task": [
+    "add a task to buy milk",
+    "remind me to call the dentist",
+    "add task submit the report",
+    "i need to finish my homework",
+    "put buy groceries on my list",
+    "remind me to email the client tomorrow",
+    "add a new task called clean the garage",
+    "note that i need to pay rent"
+  ],
+  "list_tasks": [
+    "list my tasks",
+    "what are my tasks",
+    "show me my to do list",
+    "what do i need to do today",
+    "what's on my list",
+    "read out my tasks",
+    "what do i have for today",
+    "do i have any pending tasks",
+    "what is on my list",
+    "what's on my list",
+    "what am i supposed to do"
+  ],
+  "complete_task": [
+    "mark task one as done",
+    "i finished buying milk",
+    "complete the dentist task",
+    "check off the report task",
+    "i'm done with the homework task",
+    "task one is complete"
+  ],
+  "delete_file": [
+    "delete this file",
+    "remove report.docx",
+    "get rid of that file",
+    "delete the file called notes.txt",
+    "please delete old_photo.png",
+    "trash this document"
+  ],
+  "restore_file": [
+    "restore that file",
+    "bring back report.docx",
+    "undo that delete",
+    "get my file back",
+    "restore notes.txt from trash"
+  ],
+  "get_news": [
+    "what's the news today",
+    "give me the headlines",
+    "tell me the latest news",
+    "what's happening in the world",
+    "read me today's news",
+    "any news updates"
+  ],
+  "refresh_apps": [
+    "refresh the app list",
+    "rescan my apps",
+    "update the applications list",
+    "look for new apps"
+  ]
+}
