@@ -43,7 +43,17 @@
     "put buy groceries on my list",
     "remind me to email the client tomorrow",
     "add a new task called clean the garage",
-    "note that i need to pay rent"
+    "note that i need to pay rent",
+    "schedule a meeting with John for tomorrow",
+    "schedule a call with the team",
+    "set up a meeting for next week",
+    "book a meeting with Sarah",
+    "I need to schedule a meeting",
+    "next Friday I have to go to the doctor",
+    "on Monday I need to call mom",
+    "tomorrow I should email John",
+    "this weekend I want to clean the garage",
+    "next week I have to file taxes"
   ],
   "list_tasks": [
     "list my tasks",
@@ -65,6 +75,16 @@
     "check off the report task",
     "i'm done with the homework task",
     "task one is complete"
+  ],
+  "update_task": [
+    "change task 5 to buy milk",
+    "rename task 7 to submit the report",
+    "update task 3 to call mom tomorrow",
+    "edit task 2 to pay rent by Friday",
+    "change task 1 to walk the dog",
+    "rename task 4 to call the dentist",
+    "update task 9 to email John by Monday",
+    "change the task to buy groceries"
   ],
   "delete_file": [
     "delete this file",
@@ -94,5 +114,77 @@
     "rescan my apps",
     "update the applications list",
     "look for new apps"
+  ],
+  "small_talk_greeting": [
+    "hey",
+    "hi",
+    "hello",
+    "good morning",
+    "what's up",
+    "yo",
+    "hi there",
+    "hey jarvis",
+    "good afternoon",
+    "greetings"
+  ],
+  "small_talk_wellbeing": [
+    "how are you",
+    "how's it going",
+    "you doing okay",
+    "how do you feel",
+    "are you alright",
+    "how are you doing",
+    "are you okay",
+    "you good",
+    "how's everything",
+    "how have you been"
+  ],
+  "small_talk_gratitude": [
+    "thanks",
+    "thank you",
+    "appreciate it",
+    "nice work",
+    "thanks a lot",
+    "thank you so much",
+    "you're a lifesaver",
+    "cheers",
+    "much appreciated",
+    "thanks for that"
+  ],
+  "small_talk_humor": [
+    "tell me a joke",
+    "say something funny",
+    "make me laugh",
+    "got any jokes",
+    "be funny",
+    "say a joke",
+    "entertain me",
+    "cheer me up",
+    "make me smile",
+    "do you know any jokes"
+  ],
+  "small_talk_banter": [
+    "you're smart",
+    "good job",
+    "you're pretty good at this",
+    "you're the best",
+    "nice job",
+    "well done",
+    "you're awesome",
+    "impressive",
+    "you're helpful",
+    "you're getting better"
+  ],
+  "small_talk_farewell": [
+    "goodnight",
+    "see you later",
+    "catch you later",
+    "good night",
+    "talk later",
+    "until next time",
+    "see ya",
+    "bye for now",
+    "i'm heading out",
+    "off to bed"
   ]
 }

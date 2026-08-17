@@ -8,7 +8,10 @@ WHISPER_MODEL_SIZE = "base"
 SAMPLE_RATE = 16000
 RECORD_SECONDS = 5
 
-TTS_RATE = 150
+# Speech rate in words-per-minute. 145 is a natural-conversational pace
+# for most SAPI5 voices; bump up to ~170 for snappier responses, down to
+# ~120 for slower, more deliberate delivery.
+TTS_RATE = 145
 TTS_VOICE_INDEX = 0
 
 TTS_PRONUNCIATION_OVERRIDES = {

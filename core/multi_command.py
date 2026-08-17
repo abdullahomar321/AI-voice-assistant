@@ -162,12 +162,30 @@ _VERB_PHRASES = {
     "delete_file":    ("deleted",        False),
     "restore_file":   ("restored",       False),
     "complete_task":  ("completed",      False),
+    "update_task":    ("updated",        False),
     "add_task":       ("added",          True),   # suffix: "to your tasks"
     "list_tasks":     ("here are your tasks", False),
     "shutdown":       ("shut down your computer", False),
     "restart":        ("restarted your computer", False),
     "get_news":       ("here's your news", False),
     "refresh_apps":   ("rescanned your start menu", False),
+    "schedule_task":  ("scheduled a reminder for",  False),
+    "list_reminders": ("here are your reminders",   False),
+    "cancel_reminder": ("cancelled reminder",       False),
+    "greeting_brief": ("gave you the day brief",    False),
+    "set_preference": ("saved that preference",     False),
+    "recap_session":  ("recapped the last session", False),
+    "small_talk_greeting":  ("greeted",            False),
+    "small_talk_wellbeing": ("checked in",         False),
+    "small_talk_gratitude": ("said you're welcome", False),
+    "small_talk_humor":     ("told a joke",        False),
+    "small_talk_banter":    ("bantered",           False),
+    "small_talk_farewell":  ("said goodbye",       False),
+    # NOTE: small_talk_* entries above are kept for completeness but
+    # never actually invoked — the aggregator special-cases
+    # small_talk_* to use the handler's spoken text directly (see
+    # _node_aggregate_response), since the witty bank line IS the
+    # response rather than a verb+entity synthesis.
 }
 
 # Present-tense forms for failure clauses ("I couldn't <verb> <entity>").
@@ -177,12 +195,25 @@ _PRESENT_VERB = {
     "delete_file":   "delete",
     "restore_file":  "restore",
     "complete_task": "complete",
+    "update_task":   "update",
     "add_task":      "add",
     "list_tasks":    "list",
     "shutdown":      "shut down",
     "restart":       "restart",
     "get_news":      "get",
     "refresh_apps":  "rescan",
+    "schedule_task": "schedule",
+    "list_reminders": "list reminders",
+    "cancel_reminder": "cancel that reminder",
+    "greeting_brief": "give the day brief",
+    "set_preference": "save that preference",
+    "recap_session":  "recap the last session",
+    "small_talk_greeting":  "greet you",
+    "small_talk_wellbeing": "check in",
+    "small_talk_gratitude": "say you're welcome",
+    "small_talk_humor":     "tell a joke",
+    "small_talk_banter":    "banter",
+    "small_talk_farewell":  "say goodbye",
 }
 
 
@@ -224,12 +255,51 @@ def _render_success_clause(intent: str, entities: list[str]) -> str:
             return "added a task"
         return f"added {joined} to your tasks"
 
+    if intent == "schedule_task":
+        # Entity for schedule_task is the original utterance (the
+        # handler parses the date out of it). Use the description
+        # text only — strip "remind me to" filler — so the spoken
+        # line is short.
+        quoted = [f"'{e}'" for e in entities if e]
+        joined = _join_list(quoted) if quoted else ""
+        if not joined:
+            return "scheduled a reminder"
+        return f"scheduled {joined} as a reminder"
+
+    if intent == "cancel_reminder":
+        if not entities or entities == [""]:
+            return "cancelled a reminder"
+        return f"cancelled {_join_list(entities)}"
+
+    if intent == "list_reminders":
+        return "listed your reminders"
+
     if intent == "complete_task":
         # complete_task works on a single task at a time (number or
         # description). With multiple entities we just enumerate.
         if not entities or entities == [""]:
             return "completed a task"
         return f"completed {_join_list(entities)}"
+
+    if intent == "update_task":
+        # update_task operates on a single task. The entity is the
+        # "<id> to <new description>" payload from the user's voice
+        # command — we don't want to read the connector word aloud.
+        if not entities or entities == [""]:
+            return "updated a task"
+        # Strip the leading connector words ("to", "with") for
+        # cleaner spoken phrasing.
+        ent = entities[0]
+        import re as _re
+        cleaned = _re.sub(
+            r"^(?:\d+\s+)?(?:to|with|into|as)\s+",
+            "", ent, flags=_re.IGNORECASE,
+        ).strip()
+        # Pull out the task id if present for the spoken phrase.
+        m = _re.match(r"^(\d+)\b", ent.strip())
+        if m:
+            return f"updated task {m.group(1)} to {cleaned}"
+        return f"updated task to {cleaned}"
 
     if intent == "list_tasks":
         return "listed your tasks"
@@ -277,15 +347,23 @@ def _node_aggregate_response(state: MultiCommandState) -> MultiCommandState:
     failures = [r for r in results if r.get("status") != "ok"]
 
     # Display text: one line per result, easy to read on screen.
+    # Use ASCII status markers so the output prints safely on any
+    # console encoding (Windows cmd.exe defaults to a non-UTF-8 code
+    # page, where Unicode symbols like "✓" raise UnicodeEncodeError).
     display_lines: list[str] = []
     for r in results:
-        icon = {"ok": "✓", "failed": "✗", "skipped": "·"}.get(
-            r.get("status"), "·")
+        icon = {"ok": "[OK]", "failed": "[ERR]", "skipped": "[SKIP]"}.get(
+            r.get("status"), "[--]")
         display_lines.append(f"{icon} {r.get('display', '')}")
     display_text = "\n".join(display_lines)
 
     # Spoken text: group successes by intent.
-    success_phrases: list[str] = []
+    # Each entry is (phrase, is_small_talk) — small_talk phrases have
+    # already been capitalized + punctuated by the handler's bank
+    # line, so the post-processing step below must skip capitalize()
+    # for them (otherwise "Happy to help. Truly." becomes "happy to
+    # help. truly.").
+    success_phrases: list[tuple[str, bool]] = []
     if successes:
         # Preserve original order of first appearance.
         seen: list[str] = []
@@ -298,34 +376,95 @@ def _node_aggregate_response(state: MultiCommandState) -> MultiCommandState:
             groups[intent].append(r)
         for intent in seen:
             entities = [r.get("entity", "") for r in groups[intent]]
-            success_phrases.append(_render_success_clause(intent, entities))
+            # Small-talk intents don't synthesize a verb+entity phrase.
+            # The handler's "spoken" field IS the response (a randomly
+            # chosen bank line), so render it directly. For multiple
+            # bank lines, separate with em-dashes — a comma reads
+            # weirdly between unrelated witty one-liners ("Hey. and
+            # Of course."), and a connector word ("and") sounds
+            # off when each line is already a self-contained quip.
+            if intent.startswith("small_talk_"):
+                bank_lines = [r.get("spoken", "") for r in groups[intent]
+                              if r.get("spoken")]
+                if bank_lines:
+                    if len(bank_lines) == 1:
+                        success_phrases.append((bank_lines[0], True))
+                    else:
+                        success_phrases.append((" — ".join(bank_lines), True))
+                continue
+            success_phrases.append(
+                (_render_success_clause(intent, entities), False),
+            )
 
     if not success_phrases and not failures:
         spoken = "I couldn't do anything with that request."
         return {**state, "display": display_text, "spoken": spoken}
 
-    # Join success phrases naturally.
+    # Join success phrases naturally. We have to keep the small_talk
+    # marker attached to each phrase so post-processing can skip
+    # capitalize() on the ones that are already capitalized.
     if not success_phrases:
         spoken_core = ""
     elif len(success_phrases) == 1:
-        spoken_core = success_phrases[0]
+        phrase, is_st = success_phrases[0]
+        # Single non-small_talk phrase: _render_success_clause returns
+        # lowercase ("opened chrome"), so capitalize to keep the
+        # sentence-shape consistent with the multi-phrase path.
+        spoken_core = phrase if is_st else phrase.capitalize()
     elif len(success_phrases) == 2:
-        spoken_core = f"{success_phrases[0]} and {success_phrases[1]}"
+        # If the leading phrase is from _render_success_clause
+        # (non-small-talk), it returns lowercase ("opened chrome") —
+        # capitalize it. Bank lines are already capitalized.
+        first_phrase, first_is_st = success_phrases[0]
+        if first_is_st:
+            first_phrase = first_phrase  # already capitalized
+        else:
+            first_phrase = first_phrase.capitalize()
+        spoken_core = f"{first_phrase} and {success_phrases[1][0]}"
     else:
-        spoken_core = ", ".join(success_phrases[:-1]) + f", and {success_phrases[-1]}"
+        first_phrase, first_is_st = success_phrases[0]
+        if not first_is_st:
+            first_phrase = first_phrase.capitalize()
+        rest = ", ".join(p[0] for p in success_phrases[1:-1]) \
+            + f", and {success_phrases[-1][0]}"
+        spoken_core = f"{first_phrase}, {rest}"
 
     # Failure phrasing rule: only mention failures if there are any.
     if failures:
         if spoken_core:
             failure_phrases = [_render_failure_clause(r) for r in failures]
             failure_phrase = _join_list(failure_phrases)
-            spoken = f"{spoken_core.capitalize()}, but {failure_phrase}."
+            # Capitalize leading small_talk bank line if needed for the
+            # "but X" clause's grammar — but bank lines already start
+            # with a capital, so we can skip that and just add the
+            # ", but ..." tail. (No need to capitalize when the first
+            # segment is small_talk; the bank line is already correct.)
+            if spoken_core and spoken_core[0].islower():
+                spoken = f"{spoken_core.capitalize()}, but {failure_phrase}."
+            else:
+                spoken = f"{spoken_core}, but {failure_phrase}."
         else:
             failure_phrases = [_render_failure_clause(r) for r in failures]
             failure_phrase = _join_list(failure_phrases)
             spoken = f"{failure_phrase.capitalize()}."
     else:
-        spoken = f"{spoken_core.capitalize()}."
+        # Small-talk bank lines are already capitalized + punctuated.
+        # For pure-small_talk output, skip capitalize()+trailing-".".
+        # Otherwise: the join logic above already capitalized the
+        # leading phrase (when needed); just add a trailing period if
+        # the output doesn't already end with one.
+        only_small_talk = (
+            successes and all(
+                (r.get("intent") or "").startswith("small_talk_")
+                for r in successes
+            )
+        )
+        if only_small_talk:
+            spoken = spoken_core
+        elif spoken_core and not spoken_core.endswith("."):
+            spoken = f"{spoken_core}."
+        else:
+            spoken = spoken_core
 
     return {**state, "display": display_text, "spoken": spoken}
 

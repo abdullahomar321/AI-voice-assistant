@@ -74,7 +74,7 @@
   {
     "id": 10,
     "description": "mark as complete by groceries",
-    "done": false,
+    "done": true,
     "created_at": "2026-07-30T14:32:10.566310",
     "due_at": null,
     "notified": false
@@ -93,6 +93,62 @@
     "done": true,
     "created_at": "2026-07-30T15:07:58.278097",
     "due_at": null,
+    "notified": false
+  },
+  {
+    "id": 13,
+    "description": "go to the doctor",
+    "done": false,
+    "created_at": "2026-08-08T16:44:07.522288",
+    "due_at": null,
+    "notified": false
+  },
+  {
+    "id": 14,
+    "description": "in 3 weeks call the dentist",
+    "done": false,
+    "created_at": "2026-08-08T17:10:11.103153",
+    "due_at": null,
+    "notified": false
+  },
+  {
+    "id": 15,
+    "description": "in one hour pay the bills",
+    "done": false,
+    "created_at": "2026-08-08T17:10:13.747382",
+    "due_at": null,
+    "notified": false
+  },
+  {
+    "id": 16,
+    "description": "i have to go to the mechanic",
+    "done": false,
+    "created_at": "2026-08-08T18:24:43.915565",
+    "due_at": "2026-08-13T00:00:00",
+    "notified": false
+  },
+  {
+    "id": 17,
+    "description": "i have to work my project",
+    "done": true,
+    "created_at": "2026-08-08T18:25:39.368636",
+    "due_at": "2026-08-09T18:25:39.365637",
+    "notified": false
+  },
+  {
+    "id": 18,
+    "description": "remind me to find the report",
+    "done": false,
+    "created_at": "2026-08-10T12:02:19.539590",
+    "due_at": "2026-08-10T13:02:19.491528",
+    "notified": false
+  },
+  {
+    "id": 19,
+    "description": "remind me that i have to go to the university",
+    "done": false,
+    "created_at": "2026-08-17T21:11:31.827329",
+    "due_at": "2026-08-18T21:11:31.535361",
     "notified": false
   }
 ]

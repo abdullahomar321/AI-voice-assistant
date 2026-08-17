@@ -21,6 +21,19 @@ from intents.preprocessing import clean_transcript
 # use split_entities don't pull in chromadb / sentence-transformers.
 _classifier = None
 
+# spaCy is loaded by intents.entity_extractor on import. Importing here
+# lazily (on first call) keeps splitter import light and means a
+# doc-less environment still gets the non-add_task branches to work.
+_nlp = None
+
+
+def _get_nlp():
+    global _nlp
+    if _nlp is None:
+        from intents.entity_extractor import nlp
+        _nlp = nlp
+    return _nlp
+
 
 def _get_classifier():
     global _classifier
@@ -62,9 +75,20 @@ _SPLIT_PATTERN = re.compile(
     r"|\s+,\s+"
     r"|\s+(?:then|also)\s+"
     # Bare " and " between segments — kept last so the longer/clearer
-    # patterns above win when they match.
-    r"|\s+and\s+(?=add |close |delete |restore |open |launch |start "
-    r"|complete |mark |shut |restart |list |remind |get )",
+    # patterns above win when they match. The verb-lookahead decides
+    # whether " and " joins two objects of one command (lookahead does
+    # NOT match → keep whole) or starts a new clause (lookahead matches
+    # → split).
+    #
+    # Deliberately NARROW — only the verbs that genuinely start a new
+    # top-level command in this app. " and call the dentist" must NOT
+    # split here: in "add task buy milk and call the dentist", the
+    # second clause is the second object of the same task, not a new
+    # command. The verb-led safeguard in split_entities (with spaCy +
+    # fallback lemma list) is the right place to handle that case —
+    # not the command-level splitter.
+    r"|\s+and\s+(?=add |open |launch |close |shut |restart |complete "
+    r"|mark |delete |restore |list |get |remind |schedule )",
     re.IGNORECASE,
 )
 
@@ -120,6 +144,57 @@ def split_commands(text: str) -> list[str]:
     return [cleaned]
 
 
+# Fallback verb-lemma set: used only when spaCy or its model is
+# unavailable. Covers the common English verbs that follow "and" in
+# voice commands ("and call mom", "and email John", "and text the
+# babysitter"). It is intentionally narrow — we only need to
+# distinguish "verb-led" from "noun-led" for the specific safeguard
+# in add_task, not build a full grammar.
+_FALLBACK_VERB_LEMMAS = frozenset({
+    "call", "email", "text", "message", "send", "schedule",
+    "remind", "cancel", "pay", "buy", "order", "pick", "drop",
+    "finish", "complete", "start", "stop", "check", "confirm",
+    "reserve", "renew", "submit", "file", "print", "scan",
+    "follow", "contact", "reply", "respond", "tell", "ask",
+    "invite", "notify", "ping", "charge", "clean", "wash",
+    "fix", "repair", "replace", "return", "pickup", "deliver",
+    "sign", "upload", "download", "sync", "backup", "update",
+    "review", "feed", "walk", "drive", "meet", "join", "attend",
+    "book", "register", "enroll", "apply", "renew", "extend",
+})
+
+
+def _is_verb_led(nlp, text: str) -> bool:
+    """True if the first non-space token of ``text`` is verb-led.
+
+    Primary path: spaCy POS tagging (the user-requested approach).
+    Fallback: a small verb-lemma allow-list, used only when spaCy or
+    its model is unavailable. The fallback is *more conservative*
+    than the primary path — it only recognizes a hand-picked set of
+    common verbs, so unknown action verbs will not split (safer
+    default: keep the entity whole).
+
+    Used as the safeguard for add_task splitting: "buy bread and
+    milk" -> "milk" is noun-led, so "milk" is the second object of
+    the same task, not a separate task. "buy milk and call the
+    dentist" -> "call" is verb-led, so it's a genuine second task.
+    """
+    if not text or not text.strip():
+        return False
+
+    if nlp is not None:
+        doc = nlp(text.strip())
+        for tok in doc:
+            if tok.is_space or tok.pos_ == "PUNCT":
+                continue
+            return tok.pos_ == "VERB"
+
+    # Fallback: lowercase the first token, strip any quotes/spaces,
+    # and check against the lemma set.
+    first = text.strip().split(maxsplit=1)[0].lower().strip("'\",.;:")
+    return first in _FALLBACK_VERB_LEMMAS
+
+
 def split_entities(raw_entity: str, intent: str) -> list[str]:
     """Split an extracted entity string into one or more concrete
     entities when the intent takes plural objects.
@@ -131,6 +206,17 @@ def split_entities(raw_entity: str, intent: str) -> list[str]:
             -> ["report.docx", "notes.txt"]
         split_entities("buy milk", "add_task")
             -> ["buy milk"]
+        split_entities("buy bread and milk", "add_task")
+            -> ["buy bread and milk"]   # "milk" is noun-led; same task
+        split_entities("buy milk and call the dentist", "add_task")
+            -> ["buy milk", "call the dentist"]   # "call" is verb-led
+
+    For ``add_task`` we apply a verb-led safeguard on each ``and``
+    boundary: the right-hand piece must start with its own verb to be
+    treated as a separate task. Comma splits are unaffected (filenames
+    and shopping lists stay split on commas; this safeguard is
+    specifically about ``and``, where English naturally uses "and" to
+    join two objects of one verb).
     """
     if not raw_entity or not raw_entity.strip():
         return []
@@ -138,8 +224,51 @@ def split_entities(raw_entity: str, intent: str) -> list[str]:
     if intent not in MULTI_ENTITY_INTENTS:
         return [raw_entity.strip()]
 
-    # Split on " and " or on commas. Tidy each piece.
-    pieces = re.split(r"\s+and\s+|,\s*", raw_entity)
+    text = raw_entity.strip()
+
+    if intent == "add_task":
+        # Walk through every " and " boundary. A boundary is a real
+        # split only if the right-hand side is verb-led. If the right
+        # side isn't verb-led, the "and" is joining two objects of one
+        # verb ("buy bread and milk") and we keep the boundary glued.
+        pieces: list[str] = []
+        buf = ""
+        tokens = re.split(r"(\s+and\s+)", text)  # keep separators
+        # tokens alternates: [text, sep, text, sep, text, ...]
+        idx = 0
+        while idx < len(tokens):
+            piece = tokens[idx]
+            # A separator token is followed by a right-hand text token.
+            if (re.fullmatch(r"\s+and\s+", piece)
+                    and idx + 1 < len(tokens)):
+                right = tokens[idx + 1]
+                if _is_verb_led(_get_nlp(), right):
+                    # Real split — flush buf, reset for the new piece.
+                    if buf.strip():
+                        pieces.append(buf.strip())
+                    buf = right
+                    idx += 2
+                    continue
+                # Not verb-led — glue the " and " + right side back on.
+                buf = (buf + piece + right) if buf else (piece + right).strip()
+                idx += 2
+                continue
+            # Plain text (no following separator).
+            buf = (buf + piece) if buf else piece
+            idx += 1
+        if buf.strip():
+            pieces.append(buf.strip())
+
+        # Tidy each piece and drop empties.
+        cleaned_pieces = [p.strip().rstrip(".,;:") for p in pieces if p.strip()]
+        # Strip any commas that survived (the entity_extractor already
+        # removed commas earlier, but defend in case callers feed raw
+        # text in).
+        cleaned_pieces = [p for p in cleaned_pieces if p]
+        return cleaned_pieces or [raw_entity.strip()]
+
+    # Generic case: split on " and " or on commas. Tidy each piece.
+    pieces = re.split(r"\s+and\s+|,\s*", text)
     cleaned_pieces = [p.strip().rstrip(".,;:") for p in pieces if p.strip()]
     return cleaned_pieces or [raw_entity.strip()]
 

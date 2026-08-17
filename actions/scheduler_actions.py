@@ -38,30 +38,43 @@ def schedule_task(description_and_time: str) -> tuple[str, str]:
         "remind me at 5pm tomorrow to call mom"
         "on 17th july buy groceries"
         "in 3 days I need to file taxes"
+        "next Friday I have to go to the doctor"
 
-    We try ``extract_datetime`` on the whole text; whatever date it
-    returns becomes ``due_at``. The description is the original text
-    minus the time phrase — but for now we just pass the whole text
-    through (the user can edit later if needed) and rely on
-    extract_entity to clean it up.
+    We try ``parse_due_date`` first (which uses ``dateparser.search``
+    and handles weekday names + "next/this/coming" modifiers that the
+    regex-only ``extract_datetime`` misses). If that fails, we fall
+    back to ``extract_datetime`` for the simpler regex cases. When no
+    date is found at all, we fall back to a plain ``add_task``.
     """
     text = description_and_time.strip()
     if not text:
         return ("What would you like me to remind you about?",
                 "What should I remind you about?")
 
+    # Primary path: parse_due_date (dateparser-based, handles
+    # "next Friday", "Monday", "tomorrow morning", etc.). It also
+    # returns a cleaned description with the date phrase stripped.
+    due_at, cleaned_description = entity_extractor.parse_due_date(text)
+
+    if due_at:
+        # parse_due_date already stripped the date phrase from the
+        # description. Use it directly. Fall back to the original
+        # text if stripping left nothing (safety net).
+        description = cleaned_description or text
+        return task_store.schedule_at(description, due_at)
+
+    # Fallback: extract_datetime (regex-only, catches "today",
+    # "tomorrow", "in N days", clock times, "on 17th july").
     due_at = entity_extractor.extract_datetime(text)
-    if not due_at:
-        # Fall back to plain add_task — no time was detected.
-        cleaned = _strip_reminder_fillers(text)
-        return task_store.add_task(cleaned)
+    if due_at:
+        description = _strip_time_phrase(text)
+        if not description:
+            description = text  # safe fallback
+        return task_store.schedule_at(description, due_at)
 
-    # Build a description by stripping the time phrase from the text.
-    description = _strip_time_phrase(text)
-    if not description:
-        description = text  # safe fallback
-
-    return task_store.schedule_at(description, due_at)
+    # No date found — fall back to plain add_task.
+    cleaned = _strip_reminder_fillers(text)
+    return task_store.add_task(cleaned)
 
 
 def _strip_reminder_fillers(text: str) -> str:
@@ -89,9 +102,13 @@ def _strip_time_phrase(text: str) -> str:
     # Remove day words.
     for word in ("today", "tonight", "tomorrow", "day after tomorrow"):
         cleaned = re.sub(rf"\b{word}\b", "", cleaned, flags=re.IGNORECASE)
-    # Remove "in N days/weeks".
-    cleaned = re.sub(r"\bin\s+(\d+|a|an)\s+(day|days|week|weeks)\b",
+    # Remove "in N days/weeks/months".
+    cleaned = re.sub(r"\bin\s+(\d+|a|an)\s+(day|days|week|weeks|month|months)\b",
                      "", cleaned, flags=re.IGNORECASE)
+    # Remove "N days/weeks/months from now".
+    cleaned = re.sub(
+        r"\b(\d+|a|an)\s+(day|days|week|weeks|month|months)\s+from\s+now\b",
+        "", cleaned, flags=re.IGNORECASE)
     # Remove "on <date>" / "<month> <day>".
     cleaned = re.sub(r"\bon\s+\d{1,2}(?:st|nd|rd|th)?\s+[a-z]+\b",
                      "", cleaned, flags=re.IGNORECASE)

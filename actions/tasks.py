@@ -52,32 +52,73 @@ def _normalize(task: dict) -> dict:
 
 
 def add_task(description: str) -> tuple[str, str]:
-    """
+    """Add a plain task (no due date). Returns (display, spoken).
+
+    If the description contains a recognizable date phrase (e.g.
+    "go to the doctor on Friday"), we route to ``schedule_at`` so the
+    date becomes a proper ``due_at`` rather than getting baked into the
+    description. This is the key fix that lets two same-description
+    tasks with different dates coexist as distinct entries — one as a
+    plain task, one as a reminder.
+
     Returns (display_text, spoken_summary).
     """
     if not description:
         return ("You didn't tell me what the task is.", "You didn't tell me what the task is.")
 
+    # If a date is present, route to schedule_at so the date becomes
+    # due_at and the description is stripped of the date phrase. This
+    # also makes the dedup inherently date-aware: a plain "go to the
+    # doctor" task and a "go to the doctor" reminder are distinct
+    # because their due_at differs.
+    try:
+        from intents.entity_extractor import parse_due_date
+        due_at, cleaned_description = parse_due_date(description)
+    except Exception:
+        due_at, cleaned_description = None, description
+
+    if due_at:
+        # Fall back to the original description if stripping the date
+        # left an empty string (defensive — parse_due_date already
+        # handles this, but be safe).
+        if not cleaned_description.strip():
+            cleaned_description = description
+        return schedule_at(cleaned_description, due_at)
+
+    # No date — plain task. Dedup on (description, due_at) tuple.
+    description = cleaned_description.strip()
+    if not description:
+        return ("You didn't tell me what the task is.",
+                "You didn't tell me what the task is.")
+
     tasks = [_normalize(t) for t in _load_tasks()]
 
-    # Check if task already exists using fuzzy matching.
+    # Check if task already exists. Two tasks with the same description
+    # AND the same due_at (None, for plain tasks) are duplicates. Two
+    # tasks with the same description but different due_at are NOT
+    # duplicates.
     pending_tasks = [t for t in tasks if not t["done"]]
-    pending_descriptions = [t["description"] for t in pending_tasks]
 
     duplicate_match = next(
         (t for t in pending_tasks
-         if description.lower() in t["description"].lower()
-         or t["description"].lower() in description.lower()),
+         if t.get("due_at") is None
+         and (description.lower() in t["description"].lower()
+              or t["description"].lower() in description.lower())),
         None,
     )
 
     if not duplicate_match:
-        close_matches = get_close_matches(description, pending_descriptions,
+        # Fuzzy match against plain tasks only (due_at is None).
+        plain_descriptions = [t["description"] for t in pending_tasks
+                              if t.get("due_at") is None]
+        close_matches = get_close_matches(description, plain_descriptions,
                                           n=1, cutoff=0.6)
         if close_matches:
             matched_desc = close_matches[0]
             duplicate_match = next(
-                (t for t in pending_tasks if t["description"] == matched_desc),
+                (t for t in pending_tasks
+                 if t["description"] == matched_desc
+                 and t.get("due_at") is None),
                 None,
             )
 
@@ -100,7 +141,14 @@ def add_task(description: str) -> tuple[str, str]:
 
 
 def list_tasks() -> tuple[str, str]:
-    """Returns (display_text, spoken_summary)."""
+    """Returns (display_text, spoken_summary).
+
+    Each row is formatted as ``#<id>  <date>  <description>`` so the
+    user can see at a glance which task is due when. The date column
+    shows the formatted ``due_at`` for reminders and ``(no date)`` for
+    plain tasks. The column is left-padded so the description column
+    lines up regardless of width.
+    """
     tasks = [_normalize(t) for t in _load_tasks()]
     pending = [t for t in tasks if not t["done"]]
 
@@ -108,7 +156,19 @@ def list_tasks() -> tuple[str, str]:
         return ("You have no pending tasks. Nice.",
                 "You have no pending tasks.")
 
-    lines = [f"#{t['id']}: {t['description']}" for t in pending]
+    # Reuse the same date formatter the startup brief uses so the
+    # two screens stay visually consistent.
+    from core.startup_brief import _format_due
+
+    # Compute width for the date column. We want every row's date
+    # string to be the same width so the descriptions align.
+    date_strs = [_format_due(t.get("due_at")) for t in pending]
+    width = max(len(s) for s in date_strs)
+
+    lines = []
+    for t, ds in zip(pending, date_strs):
+        ds_padded = ds.ljust(width)
+        lines.append(f"#{t['id']:<3}  {ds_padded}  {t['description']}")
     display = "Your pending tasks:\n" + "\n".join(lines)
 
     count = len(pending)
@@ -147,6 +207,100 @@ def complete_task(task_ref: str) -> tuple[str, str]:
     _save_tasks(tasks)
     display = f"Marked '#{match['id']}: {match['description']}' as complete."
     return (display, f"Marked task {match['id']} as complete")
+
+
+def update_task(entity: str) -> tuple[str, str]:
+    """Overwrite an existing task's description and optionally its due_at.
+
+    The ``entity`` payload arrives after the trigger word has been
+    stripped by the entity extractor. Typical forms:
+
+        "5 to buy milk"          -> task_id=5, new_description="buy milk"
+        "5: submit the report"   -> task_id=5, new_description="submit the report"
+        "5 call mom tomorrow"    -> task_id=5, new_description="call mom",
+                                    due_at parsed from "tomorrow"
+
+    If the new description contains a date, the task becomes a
+    reminder (due_at set). If it doesn't, the task stays plain
+    (due_at cleared). The dedup rule is the same as ``add_task``:
+    two tasks with the same (description, due_at) pair are
+    duplicates. If the new state would collide with another task,
+    we reject the update.
+    """
+    import re
+    text = entity.strip()
+    if not text:
+        return ("Which task do you want to change, and to what?",
+                "Which task?")
+
+    # Extract the leading integer as the task id. Handles "5 to ...",
+    # "5: ...", "5 buy milk", "task 5 ..." (the "task" prefix would
+    # have been stripped by the entity extractor, but defend just in
+    # case).
+    m = re.match(r"\s*(?:task\s+)?(\d+)\s*[:.]?\s*(.*)", text, re.DOTALL)
+    if not m:
+        return ("Tell me the task number to change, e.g. 'change task 5 to X'.",
+                "Need a task number")
+    task_id = int(m.group(1))
+    raw_new_description = m.group(2).strip()
+
+    # Strip leading "to" / "with" — the user's natural phrasing often
+    # includes these connectors ("change task 5 to buy milk").
+    raw_new_description = re.sub(
+        r"^(?:to|with|into|as)\s+", "", raw_new_description,
+        flags=re.IGNORECASE,
+    ).strip()
+
+    if not raw_new_description:
+        return ("Tell me what to change task #%d to." % task_id,
+                "What should I change it to?")
+
+    # Try to parse a date out of the new description. If found, the
+    # task becomes a reminder; if not, it stays plain.
+    try:
+        from intents.entity_extractor import parse_due_date
+        new_due_at, cleaned_description = parse_due_date(raw_new_description)
+    except Exception:
+        new_due_at, cleaned_description = None, raw_new_description
+
+    new_description = cleaned_description.strip() or raw_new_description
+
+    tasks = [_normalize(t) for t in _load_tasks()]
+    target = next((t for t in tasks if t["id"] == task_id), None)
+    if target is None:
+        return (f"I don't have a task with id #{task_id}.",
+                f"No task with id {task_id}")
+
+    # Reject duplicate collision: would the new (description, due_at)
+    # pair match another task?
+    collision = next(
+        (t for t in tasks
+         if t["id"] != task_id
+         and t.get("due_at") == new_due_at
+         and t["description"].lower() == new_description.lower()),
+        None,
+    )
+    if collision:
+        return (f"That would duplicate task #{collision['id']} "
+                f"'{collision['description']}'.",
+                "That would duplicate another task")
+
+    # Apply the update.
+    target["description"] = new_description
+    target["due_at"] = new_due_at
+    # Reset notified so the user gets a fresh reminder if they pushed
+    # the due date into the future.
+    target["notified"] = False
+    _save_tasks(tasks)
+
+    if new_due_at:
+        display = (f"Updated #{task_id} to '{new_description}' "
+                   f"(due {new_due_at})")
+        spoken = f"Updated task {task_id} to {new_description}"
+    else:
+        display = f"Updated #{task_id} to '{new_description}'"
+        spoken = f"Updated task {task_id} to {new_description}"
+    return (display, spoken)
 
 
 # ---------------------------------------------------------------------------
@@ -249,4 +403,5 @@ __all__ = [
     "list_due_for_brief",
     "list_pending_reminders",
     "cancel_reminder",
+    "update_task",
 ]

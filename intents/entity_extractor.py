@@ -39,12 +39,23 @@ INTENT_TRIGGER_WORDS = {
     "list_tasks": [],  # these intents don't need an entity extracted
     "complete_task": sorted(["mark", "as done", "done", "as complete", "complete", "the task",
                            "check off", "i finished", "i'm done with", "is complete"], key=len, reverse=True),
+    "update_task": sorted(["change the task", "rename the task", "update the task", "edit the task",
+                          "change task", "update task", "rename task", "edit task"], key=len, reverse=True),
     "delete_file": sorted(["delete", "remove", "get rid of", "trash", "the file called"], key=len, reverse=True),
     "restore_file": sorted(["restore", "bring back", "undo that delete", "get my file back", "from trash"], key=len, reverse=True),
     "shutdown": [],
     "restart": [],
     "get_news": [],
     "refresh_apps": [],
+    # Small-talk intents have no entity to extract — the handler
+    # ignores the entity arg and pulls a response from a bank by
+    # sub-category. We register empty lists for documentation.
+    "small_talk_greeting": [],
+    "small_talk_wellbeing": [],
+    "small_talk_gratitude": [],
+    "small_talk_humor": [],
+    "small_talk_banter": [],
+    "small_talk_farewell": [],
 }
 
 
@@ -177,19 +188,47 @@ def _parse_day_offset(text: str, now: datetime):
     """Return (day_offset_from_now, found_in_text).
 
     When found_in_text is False the offset is 0 (today).
+
+    Accepts:
+      - "today" / "tonight" / "tomorrow" / "day after tomorrow"
+      - "in N (day|days|week|weeks|month|months)"
+      - "N (day|days|week|weeks|month|months) from now"
     """
     lower = text.lower()
     for phrase, off in _DAY_WORDS.items():
         if phrase in lower:
             return (off, True)
-    m = re.search(r"\bin\s+(\d+|a|an)\s+(day|days|week|weeks)\b", lower)
+
+    # Standard "in N <unit>".
+    m = re.search(
+        r"\bin\s+(\d+|a|an)\s+(day|days|week|weeks|month|months)\b",
+        lower,
+    )
     if m:
         n_raw = m.group(1)
         n = 1 if n_raw in ("a", "an") else int(n_raw)
         unit = m.group(2)
         if unit.startswith("week"):
             n *= 7
+        elif unit.startswith("month"):
+            n *= 30  # approximate; fine for "in 3 months" hints
         return (n, True)
+
+    # "N <unit> from now" — e.g. "3 weeks from now".
+    m = re.search(
+        r"\b(\d+|a|an)\s+(day|days|week|weeks|month|months)\s+from\s+now\b",
+        lower,
+    )
+    if m:
+        n_raw = m.group(1)
+        n = 1 if n_raw in ("a", "an") else int(n_raw)
+        unit = m.group(2)
+        if unit.startswith("week"):
+            n *= 7
+        elif unit.startswith("month"):
+            n *= 30
+        return (n, True)
+
     return (0, False)
 
 
@@ -308,7 +347,130 @@ def extract_datetime(text: str,
     return None
 
 
-if __name__ == "__main__":
+# ---------------------------------------------------------------------------
+# dateparser-based natural-language due-date extraction
+# ---------------------------------------------------------------------------
+
+# Words that commonly precede a date phrase but aren't themselves dates.
+# dateparser often matches only the core word (e.g. "friday") while the
+# user said "next friday".  We strip these leftover modifiers from the
+# cleaned description so the user doesn't end up with "submit the report
+# next" as the task name.
+_DATE_MODIFIER_WORDS = {
+    "next", "this", "coming", "upcoming", "following",
+    "last", "previous", "past",
+    "by", "before", "after", "until", "on", "at", "in",
+}
+
+
+def parse_due_date(text: str,
+                   now: datetime | None = None,
+                   ) -> tuple[str | None, str]:
+    """Extract a due date/time from *text* using ``dateparser``.
+
+    Returns ``(iso_datetime_string_or_None, cleaned_description)``.
+
+    *cleaned_description* has the date/time phrase (and any leftover
+    modifier words like "next") stripped out so it can be used as the
+    task description directly.
+
+    Examples::
+
+        parse_due_date("call the dentist tomorrow")
+            -> ("2026-08-09T...", "call the dentist")
+        parse_due_date("remind me in an hour to check the oven")
+            -> ("2026-08-08T...", "remind me to check the oven")
+        parse_due_date("buy milk")
+            -> (None, "buy milk")
+    """
+    if not text or not text.strip():
+        return (None, text or "")
+
+    try:
+        from dateparser.search import search_dates
+    except ImportError:
+        # dateparser not installed — degrade gracefully.
+        return (None, text)
+
+    now = now or datetime.now()
+
+    results = search_dates(
+        text,
+        languages=["en"],
+        settings={
+            "PREFER_DATES_FROM": "future",
+            "RELATIVE_BASE": now,
+        },
+    )
+
+    if not results:
+        return (None, text)
+
+    # Filter out false positives: reject any match that is a single
+    # short word that doesn't look like a real date token (e.g. "me",
+    # "to", "a").  Real date fragments are ≥ 2 chars and either contain
+    # digits or are recognized date/time words.
+    _DATE_WORDS = {
+        "today", "tonight", "tomorrow", "yesterday",
+        "monday", "tuesday", "wednesday", "thursday", "friday",
+        "saturday", "sunday", "noon", "midnight",
+        "morning", "afternoon", "evening", "night",
+        "january", "february", "march", "april", "may", "june",
+        "july", "august", "september", "october", "november", "december",
+        "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "sept",
+        "oct", "nov", "dec", "hour", "hours", "minute", "minutes",
+        "week", "weeks", "day", "days", "month", "months",
+        "am", "pm",
+    }
+
+    valid_results = []
+    for matched_text, matched_dt in results:
+        tokens = matched_text.lower().split()
+        # A single-word match must be a recognized date word or contain
+        # digits; otherwise it's almost certainly a false positive.
+        if len(tokens) == 1:
+            word = tokens[0].rstrip(".,;:!?")
+            if word not in _DATE_WORDS and not any(c.isdigit() for c in word):
+                continue
+        valid_results.append((matched_text, matched_dt))
+
+    if not valid_results:
+        return (None, text)
+
+    # Pick the best match.  If multiple results, prefer the one that
+    # is in the future (closest to now but after it).
+    best_text, best_dt = valid_results[0]
+    for mt, mdt in valid_results[1:]:
+        if mdt >= now and (best_dt < now or mdt < best_dt):
+            best_text, best_dt = mt, mdt
+
+    # Build the cleaned description by removing the matched date phrase
+    # and any leftover modifier words adjacent to it.
+    cleaned = text
+    # Remove the matched substring.
+    idx = cleaned.lower().find(best_text.lower())
+    if idx != -1:
+        cleaned = cleaned[:idx] + cleaned[idx + len(best_text):]
+
+    # Remove orphaned modifier words that were adjacent to the date
+    # phrase (e.g. "next" in "next friday" when dateparser matched
+    # only "friday").
+    words = cleaned.split()
+    filtered = [w for w in words if w.lower().strip(".,;:!?") not in _DATE_MODIFIER_WORDS
+                or w.lower().strip(".,;:!?") == "to"]
+    # Keep "to" since it's common in task descriptions ("remind me to ...")
+    cleaned = " ".join(filtered).strip()
+
+    # Collapse extra whitespace / trailing punctuation.
+    cleaned = " ".join(cleaned.split())
+    cleaned = cleaned.strip(" ,;:-")
+
+    if not cleaned:
+        cleaned = text  # safety fallback
+
+    return (best_dt.isoformat(), cleaned)
+
+
     # Standalone test: run `python -m intents.entity_extractor`
 
     # Basic test cases
